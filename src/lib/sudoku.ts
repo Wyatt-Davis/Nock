@@ -353,6 +353,15 @@ export function conflictCells(grid: Grid): boolean[][] {
   return bad;
 }
 
+/**
+ * Clues are never marked for a duplicate unless they repeat another clue.
+ * When an entry repeats a clue, only the entry is marked.
+ */
+export function spareClues(givens: Grid, wrong: boolean[][]): boolean[][] {
+  const clueClash = conflictCells(givens);
+  return wrong.map((row, r) => row.map((bad, c) => bad && (givens[r][c] == null || clueClash[r][c])));
+}
+
 function anyMarked(mask: boolean[][], cells?: Array<[number, number]>): boolean {
   if (!cells) return mask.some((row) => row.some(Boolean));
   return cells.some(([r, c]) => mask[r][c]);
@@ -635,12 +644,13 @@ function judgeUnit(givens: Grid, entries: Grid, kind: UnitKind, index: number): 
   if (kind !== "cell") {
     const local = houseDuplicate(combined, kind, index);
     if (local) {
-      return { kind: "incorrect", reason: "duplicate", note: local.note, wrong: local.wrong, open: blankMask() };
+      return { kind: "incorrect", reason: "duplicate", note: local.note, wrong: spareClues(givens, local.wrong), open: blankMask() };
     }
   }
   const dup = duplicateReport(combined);
-  if (dup && cells.some(([r, c]) => dup.wrong[r][c])) {
-    return { kind: "incorrect", reason: "duplicate", note: dup.note, wrong: dup.wrong, open: blankMask() };
+  const dupWrong = dup ? spareClues(givens, dup.wrong) : null;
+  if (dup && dupWrong && cells.some(([r, c]) => dupWrong[r][c])) {
+    return { kind: "incorrect", reason: "duplicate", note: dup.note, wrong: dupWrong, open: blankMask() };
   }
   if (solutions(givens, 1).length === 0) {
     return { kind: "incorrect", reason: "nosolution", note: "No solution", wrong: blankMask(), open: blankMask() };
@@ -802,7 +812,7 @@ export function checkSolution(givens: Grid, entries: Grid): Verdict {
 
   const dup = duplicateReport(combined);
   if (dup) {
-    return { kind: "incorrect", reason: "duplicate", note: dup.note, wrong: dup.wrong, open: blankMask() };
+    return { kind: "incorrect", reason: "duplicate", note: dup.note, wrong: spareClues(givens, dup.wrong), open: blankMask() };
   }
 
   if (found.length === 1) {
@@ -847,7 +857,7 @@ export function checkProgress(givens: Grid, entries: Grid): Verdict {
 
   if (found.length !== 1) {
     if (dup) {
-      return { kind: "incorrect", reason: "duplicate", note: dup.note, wrong: dup.wrong, open };
+      return { kind: "incorrect", reason: "duplicate", note: dup.note, wrong: spareClues(givens, dup.wrong), open };
     }
     if (found.length === 0) {
       return { kind: "contradiction", reason: "nosolution", note: NO_UNIQUE_SOLUTION, wrong, open };
@@ -867,7 +877,7 @@ export function checkProgress(givens: Grid, entries: Grid): Verdict {
   };
 
   if (dup) {
-    const marked = dup.wrong.map((row) => row.slice());
+    const marked = spareClues(givens, dup.wrong);
     markMismatches(marked);
     return { kind: "incorrect", reason: "duplicate", note: dup.note, wrong: marked, open };
   }

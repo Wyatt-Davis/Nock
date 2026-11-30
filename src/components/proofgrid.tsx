@@ -10,6 +10,7 @@ import {
   checkUnit,
   clearAnswerClue,
   cloneGrid,
+  conflictCells,
   digitFromCode,
   emptyGrid,
   formatPuzzle,
@@ -155,12 +156,14 @@ function presentVerdict(
   const inScope = (r: number, c: number) => scope.some(([sr, sc]) => sr === r && sc === c);
   const merged = cloneGrid(givens);
   for (let r = 0; r < 9; r++) for (let c = 0; c < 9; c++) if (merged[r][c] == null) merged[r][c] = entries[r][c];
+  const clueClash = conflictCells(givens);
+  const markable = (r: number, c: number) => inScope(r, c) && (givens[r][c] == null || clueClash[r][c]);
   const dupGroups =
-    verdict.reason === "duplicate" ? listDuplicateGroups(merged).filter((group) => group.cells.some(([r, c]) => inScope(r, c))) : [];
+    verdict.reason === "duplicate" ? listDuplicateGroups(merged).filter((group) => group.cells.some(([r, c]) => markable(r, c))) : [];
   const dupKey = new Set<string>();
   for (const group of dupGroups) {
     for (const [r, c] of group.cells) {
-      if (!inScope(r, c)) continue;
+      if (!markable(r, c)) continue;
       dupKey.add(`${r}-${c}`);
       mark[r][c] = true;
     }

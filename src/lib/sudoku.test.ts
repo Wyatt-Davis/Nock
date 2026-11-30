@@ -179,7 +179,7 @@ describe("sudoku checker", () => {
     assert.equal(verdict.reason, "duplicate");
     assert.equal(verdict.wrong[0][8], true);
     assert.equal(verdict.wrong[0][3], true);
-    assert.equal(verdict.wrong[1][3], true);
+    assert.equal(verdict.wrong[1][3], false);
     assert.equal(verdict.wrong[0][2], false);
   });
 
@@ -204,7 +204,7 @@ describe("sudoku checker", () => {
     const verdict = checkProgress(givens, entries);
     assert.equal(verdict.reason, "duplicate");
     assert.equal(verdict.note, "Duplicate 5 in Row 1");
-    assert.equal(verdict.wrong[0][0], true);
+    assert.equal(verdict.wrong[0][0], false);
     assert.equal(verdict.wrong[0][2], true);
     assert.equal(verdict.wrong[2][2], false);
   });
@@ -369,7 +369,7 @@ describe("sudoku checker", () => {
     assert.equal(verdict.reason, "duplicate");
     assert.equal(verdict.note, "Duplicate 1 in Box 2");
     assert.equal(verdict.wrong[0][3], true);
-    assert.equal(verdict.wrong[1][3], true);
+    assert.equal(verdict.wrong[1][3], false);
     assert.equal(verdict.wrong[0][2], false);
     assert.equal(verdict.wrong[4][4], false);
   });
@@ -514,7 +514,7 @@ describe("sudoku checker", () => {
     const filled = checkSolution(givens, entries);
     assert.equal(filled.reason, "duplicate");
     assert.equal(filled.note, "Duplicate 5 in Row 1");
-    assert.equal(filled.wrong[0][0], true);
+    assert.equal(filled.wrong[0][0], false);
     assert.equal(filled.wrong[0][3], true);
     assert.equal(filled.wrong[8][0], false);
 
@@ -584,7 +584,7 @@ describe("sudoku checker", () => {
     const box = checkUnit(givens, entries, "box", 0);
     assert.equal(box.reason, "duplicate");
     assert.equal(box.note, "Duplicate 5 in Box 1");
-    assert.equal(box.wrong[0][0], true);
+    assert.equal(box.wrong[0][0], false);
     assert.equal(box.wrong[2][0], true);
     assert.equal(box.wrong[0][2], false);
     assert.equal(checkUnit(givens, entries, "col", 0).note, "Duplicate 5 in Column 1");
@@ -647,5 +647,59 @@ describe("sudoku checker", () => {
     const result = repairEntries(givens, gridFromDigits([]), [[0, 2]]);
     assert.equal(result.blocked?.reason, "duplicate");
     assert.equal(result.entries[0][2], null);
+  });
+
+  it("never marks a clue that an entry repeats, only the entry", () => {
+    const givens = clues();
+    const solved = solutions(givens, 1)[0];
+    const entries = gridFromDigits([]);
+    entries[1][1] = 6;
+
+    const partial = checkProgress(givens, entries);
+    assert.equal(partial.reason, "duplicate");
+    assert.equal(partial.wrong[1][1], true);
+    assert.equal(partial.wrong[1][0], false);
+    assert.equal(partial.wrong[6][1], false);
+    assert.equal(partial.wrong.flat().filter(Boolean).length, 1);
+
+    const unit = checkUnit(givens, entries, "row", 1);
+    assert.equal(unit.reason, "duplicate");
+    assert.equal(unit.wrong[1][1], true);
+    assert.equal(unit.wrong[1][0], false);
+    assert.equal(unit.wrong.flat().filter(Boolean).length, 1);
+
+    for (let r = 0; r < 9; r++) {
+      for (let c = 0; c < 9; c++) if (givens[r][c] == null) entries[r][c] = solved[r][c];
+    }
+    entries[1][1] = 6;
+    const solution = checkSolution(givens, entries);
+    assert.equal(solution.reason, "duplicate");
+    assert.equal(solution.wrong[1][1], true);
+    assert.equal(solution.wrong[1][0], false);
+    assert.equal(solution.wrong[6][1], false);
+    assert.equal(solution.wrong.flat().filter(Boolean).length, 1);
+  });
+
+  it("still marks clues that repeat each other", () => {
+    const givens = gridFromDigits([]);
+    givens[0][0] = 5;
+    givens[0][1] = 5;
+
+    const partial = checkProgress(givens, gridFromDigits([]));
+    assert.equal(partial.reason, "duplicate");
+    assert.equal(partial.wrong[0][0], true);
+    assert.equal(partial.wrong[0][1], true);
+
+    const unit = checkUnit(givens, gridFromDigits([]), "row", 0);
+    assert.equal(unit.reason, "duplicate");
+    assert.equal(unit.wrong[0][0], true);
+    assert.equal(unit.wrong[0][1], true);
+
+    const entries = gridFromDigits([]);
+    for (let r = 0; r < 9; r++) for (let c = 0; c < 9; c++) if (givens[r][c] == null) entries[r][c] = 1;
+    const solution = checkSolution(givens, entries);
+    assert.equal(solution.reason, "duplicate");
+    assert.equal(solution.wrong[0][0], true);
+    assert.equal(solution.wrong[0][1], true);
   });
 });

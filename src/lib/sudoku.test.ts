@@ -342,7 +342,7 @@ describe("sudoku checker", () => {
     const again = releaseAnswerClue(released.givens, released.entries, 0, 0);
     assert.equal(again.changed, false);
     assert.equal(again.givens, released.givens);
-    assert.equal(checkProgress(released.givens, released.entries).note, "Add clues to check");
+    assert.equal(checkProgress(released.givens, released.entries).note, NO_UNIQUE_SOLUTION);
     const restored = applyAnswerClue(released.givens, released.entries, 0, 0, 4);
     assert.equal(restored.givens[0][0], 4);
     assert.equal(restored.entries[0][0], null);
@@ -578,16 +578,19 @@ describe("sudoku checker", () => {
     assert.equal(correct.kind, "correct");
   });
 
-  it("does not judge entries when a partial grid has no clues", () => {
+  it("reports a duplicate in a partial grid that has no clues", () => {
     const entries = gridFromDigits([]);
     entries[0][0] = 5;
     entries[0][4] = 5;
     entries[1][0] = 3;
     const verdict = checkProgress(gridFromDigits([]), entries);
     assert.equal(verdict.kind, "incorrect");
-    assert.equal(verdict.reason, "incomplete");
-    assert.equal(verdict.note, "Add clues to check");
-    assert.equal(verdict.wrong.some((row) => row.some(Boolean)), false);
+    assert.equal(verdict.reason, "duplicate");
+    assert.equal(verdict.wrong[0][0], true);
+    assert.equal(verdict.wrong[0][4], true);
+    assert.equal(verdict.wrong[1][0], false);
+    const lines = partialErrorLines("progress", verdict, emptyGrid(), entries);
+    assert.deepEqual(lines.map((line) => line.text), ["Row 1: two 5s"]);
   });
 
   it("names a box clash as the box, even when those cells share a column", () => {
@@ -961,7 +964,7 @@ describe("result messages", () => {
     const bare = emptyGrid();
     bare[0][0] = 4;
     const noClues = presentVerdict("progress", checkProgress(emptyGrid(), bare), "row", 0, emptyGrid(), bare);
-    assert.equal(noClues.text, "There are no clues yet, so entries can't be checked.");
+    assert.equal(noClues.text, "These clues allow more than one solution, so entries can't be checked yet.");
   });
 
   it("keeps the duplicate sentence and the success lines", () => {
@@ -1344,5 +1347,50 @@ describe("check regressions", () => {
     assert.equal(checkHistoryTitle(result.text, result.errors), result.errors[0].text);
     assert.equal(checkHistoryTitle("Correct", []), "Correct");
     assert.equal(checkHistoryTitle("long", [{ text: "A" }, { text: "B" }, { text: "C" }]), "A. B. +1 more");
+  });
+});
+
+describe("partial check with no clues", () => {
+  const asEntries = (grid: Grid) => {
+    const entries = emptyGrid();
+    for (let r = 0; r < 9; r++) for (let c = 0; c < 9; c++) entries[r][c] = grid[r][c];
+    return entries;
+  };
+
+  it("accepts a full valid grid that has no clues", () => {
+    const entries = asEntries(solutions(clues(), 1)[0]);
+    const verdict = checkProgress(emptyGrid(), entries);
+    assert.equal(verdict.kind, "correct");
+    assert.equal(verdict.reason, null);
+    const shown = presentVerdict("progress", verdict, "row", 0, emptyGrid(), entries);
+    assert.equal(shown.text, "Correct Sudoku");
+    assert.deepEqual(shown.errors, []);
+    assert.equal(visibleBanner("progress", shown.text), "Correct Sudoku");
+  });
+
+  it("names the duplicate in a full grid that has no clues", () => {
+    const entries = asEntries(solutions(clues(), 1)[0]);
+    entries[0][0] = entries[0][1];
+    const verdict = checkProgress(emptyGrid(), entries);
+    assert.equal(verdict.kind, "incorrect");
+    assert.equal(verdict.reason, "duplicate");
+    assert.equal(verdict.wrong[0][0], true);
+    assert.equal(verdict.wrong[0][1], true);
+    const lines = partialErrorLines("progress", verdict, emptyGrid(), entries);
+    assert.equal(lines.length, 1);
+    assert.equal(lines[0].clear, "repeat");
+    assert.ok(lines[0].text.startsWith("Row 1:"));
+  });
+
+  it("does not block a partly filled grid that has no clues", () => {
+    const entries = emptyGrid();
+    entries[0][0] = 4;
+    entries[1][1] = 2;
+    const verdict = checkProgress(emptyGrid(), entries);
+    assert.notEqual(verdict.note, "Add clues to check");
+    assert.equal(verdict.wrong.some((row) => row.some(Boolean)), false);
+    const shown = presentVerdict("progress", verdict, "row", 0, emptyGrid(), entries);
+    assert.equal(shown.text, "These clues allow more than one solution, so entries can't be checked yet.");
+    assert.deepEqual(partialErrorLines("progress", verdict, emptyGrid(), entries).map((line) => line.text), ["Clues have more than one solution"]);
   });
 });

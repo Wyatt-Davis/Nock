@@ -868,12 +868,23 @@ export const NO_UNIQUE_SOLUTION = "Clues have no unique solution";
 export function checkProgress(givens: Grid, entries: Grid): Verdict {
   const wrong = blankMask();
   const open = blankMask();
+  const combined = mergeProgress(givens, entries);
 
-  if (countFilled(givens) === 0) {
+  // A finished grid is a sudoku in its own right. Clues are not required:
+  // no house repeat means it is correct, and a repeat is the same error as
+  // on any other partial check.
+  if (countFilled(combined) === 81) {
+    const fullDup = duplicateReport(combined);
+    if (fullDup) {
+      return { kind: "incorrect", reason: "duplicate", note: fullDup.note, wrong: spareClues(givens, fullDup.wrong), open };
+    }
+    return { kind: "correct", reason: null, wrong, open };
+  }
+
+  if (countFilled(givens) === 0 && countFilled(entries) === 0) {
     return { kind: "incorrect", reason: "incomplete", note: "Add clues to check", wrong, open };
   }
 
-  const combined = mergeProgress(givens, entries);
   const dup = duplicateReport(combined);
   const found = solutions(givens, 2);
 

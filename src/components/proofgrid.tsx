@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type CSSProperties, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ClipboardEvent as ReactClipboardEvent, type CSSProperties, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { NockMenu } from "@/components/nock-menu";
 import { clearHistory, readHistory, rememberCheck, type CheckRecord } from "@/lib/check-history";
 import { cn } from "@/lib/cn";
@@ -7,21 +7,28 @@ import {
   checkFull,
   checkProgress,
   checkSolution,
+  cellsToClear,
+  checkHistoryTitle,
   checkUnit,
   clearAnswerClue,
+  clearLabel,
   cloneGrid,
-  conflictCells,
+  clueConflictMessage,
   digitFromCode,
   emptyGrid,
   formatPuzzle,
+  gridFromDigits,
+  houseName,
   isDigit,
   isGrid,
-  listDuplicateGroups,
+  highlightedByErrors,
+  parsePuzzle,
+  partialErrorListVisible,
+  presentVerdict,
+  visibleBanner,
   releaseAnswerClue,
   repairEntries,
-  solutions,
   unitCells,
-  NO_UNIQUE_SOLUTION,
   advanceInCells,
   advancePastClues,
   arrowStep,
@@ -128,98 +135,18 @@ function readPersisted(): Persisted | null {
   }
 }
 
-function presentVerdict(
-  mode: Mode,
-  verdict: Verdict,
-  unitKind: UnitKind,
-  unitIndex: number,
-  givens: Grid,
-  entries: Grid,
-): { text: string; mark: boolean[][] } {
-  const mark = blankMask();
-  const plain = (text: string) => ({ text, mark });
-  if (verdict.kind === "correct") {
-    if (mode === "progress" && verdict.reason === "incomplete") return plain("No mistakes");
-    return plain("Correct");
-  }
-  if (verdict.note === NO_UNIQUE_SOLUTION) return plain(verdict.note);
-  if (verdict.reason === "nosolution") return plain("No solution");
-  if (verdict.kind === "ambiguous") {
-    const house = unitKind === "row" ? "Row" : unitKind === "col" ? "Column" : unitKind === "box" ? "Box" : "Cell";
-    return plain(`Not enough clues to solve ${house} ${unitIndex + 1}`);
-  }
-  if (verdict.kind === "contradiction") return plain("Invalid");
-  if (verdict.note === "All cells empty") return plain("All cells empty");
-  if (verdict.note === "Add clues to check") return plain("Add clues to check");
-
-  const scope = mode === "unit" ? unitCells(unitKind, unitIndex) : allCells();
-  const inScope = (r: number, c: number) => scope.some(([sr, sc]) => sr === r && sc === c);
-  const merged = cloneGrid(givens);
-  for (let r = 0; r < 9; r++) for (let c = 0; c < 9; c++) if (merged[r][c] == null) merged[r][c] = entries[r][c];
-  const clueClash = conflictCells(givens);
-  const markable = (r: number, c: number) => inScope(r, c) && (givens[r][c] == null || clueClash[r][c]);
-  const dupGroups =
-    verdict.reason === "duplicate" ? listDuplicateGroups(merged).filter((group) => group.cells.some(([r, c]) => markable(r, c))) : [];
-  const dupKey = new Set<string>();
-  for (const group of dupGroups) {
-    for (const [r, c] of group.cells) {
-      if (!markable(r, c)) continue;
-      dupKey.add(`${r}-${c}`);
-      mark[r][c] = true;
-    }
-  }
-
-  const wrongs: Array<[number, number]> = [];
-  if (verdict.reason === "mismatch" || verdict.reason === "duplicate") {
-    const solved = verdict.reason === "duplicate" ? solutions(givens, 1) : [];
-    const unique = solved.length === 1 ? solved[0] : null;
-    for (const [r, c] of scope) {
-      if (givens[r][c] != null || entries[r][c] == null || dupKey.has(`${r}-${c}`)) continue;
-      const mismatches = unique != null && entries[r][c] !== unique[r][c];
-      if (verdict.wrong[r][c] || mismatches) {
-        wrongs.push([r, c]);
-        mark[r][c] = true;
-      }
-    }
-  }
-
-  const empties: Array<[number, number]> = [];
-  if (mode !== "progress" && verdict.reason === "incomplete") {
-    for (const [r, c] of scope) {
-      if (givens[r][c] == null && entries[r][c] == null) {
-        empties.push([r, c]);
-        mark[r][c] = true;
-      }
-    }
-  } else if (mode !== "progress") {
-    for (const [r, c] of scope) {
-      if (verdict.wrong[r][c] && givens[r][c] == null && entries[r][c] == null) empties.push([r, c]);
-    }
-  }
-
-  const kinds = [dupGroups.length > 0, wrongs.length > 0, empties.length > 0].filter(Boolean).length;
-  if (kinds > 1) return { text: "Mistakes in highlighted cells", mark };
-  if (dupGroups.length > 0) {
-    const digits = new Set(dupGroups.map((group) => group.digit));
-    const text = digits.size === 1 ? `Duplicate ${[...digits][0]}s in highlighted cells` : "Duplicates in highlighted cells";
-    return { text, mark };
-  }
-  if (wrongs.length > 1) return { text: "Wrong numbers in highlighted cells", mark };
-  if (wrongs.length === 1) return plain("Incorrect");
-  if (empties.length > 1) return { text: "Highlighted cells are empty", mark };
-  if (empties.length === 1) return { text: "Highlighted cell is empty", mark };
-  return plain("Incorrect");
-}
-
-function allCells(): Array<[number, number]> {
-  const cells: Array<[number, number]> = [];
-  for (let r = 0; r < 9; r++) for (let c = 0; c < 9; c++) cells.push([r, c]);
-  return cells;
-}
-
 function resultTone(text: string): "good" | "bad" | "neutral" {
-  if (text === "Correct" || text === "No mistakes" || text === "Solved") return "good";
+  if (text === "Correct" || text === "Correct Sudoku" || text === "No mistakes" || text === "Solved") return "good";
   return "bad";
+}
+
+function noteTone(text: string): "good" | "bad" | "neutral" {
+  if (text.startsWith("Need ") || text.startsWith("Only digits") || text.startsWith("Clues in") || text.startsWith("Paste")) return "bad";
+  return "neutral";
+}
+
+function cellTrack(index: number): number {
+  return Math.floor(index / 3) * 6 + (index % 3) * 2 + 1;
 }
 
 export function Proofgrid() {
@@ -238,6 +165,10 @@ export function Proofgrid() {
   const [hydrated, setHydrated] = useState(false);
   const [history, setHistory] = useState<CheckRecord[]>([]);
   const [menuOpen, setMenuOpen] = useState(false);
+  const [errorHover, setErrorHover] = useState<Array<[number, number]>>([]);
+  const [dismissedErrors, setDismissedErrors] = useState<string[]>([]);
+  const [dismissEmpties, setDismissEmpties] = useState(false);
+  const [unitPickerOpen, setUnitPickerOpen] = useState(true);
   const [focusIndex, setFocusIndex] = useState(0);
   const [resultUnit, setResultUnit] = useState<{ kind: UnitKind; index: number } | null>(null);
   const [checkedBoard, setCheckedBoard] = useState<Grid | null>(null);
@@ -460,9 +391,17 @@ export function Proofgrid() {
   function undo() {
     const prev = past.current.pop();
     if (!prev) return;
+    const checked = revealed;
+    const keptDismiss = dismissedErrors;
+    const keptEmpties = dismissEmpties;
     future.current.push(capture({ applyGivens: prev.applyGivens, restorePlacing: prev.restorePlacing, restoreView: prev.restoreView, convertCells: prev.convertCells, editGen: prev.editGen, sessionToggle: prev.sessionToggle, restoreSession: prev.restoreSession }));
     applySnap(prev);
     setCanUndo(past.current.length > 0);
+    if (checked) {
+      setDismissedErrors(keptDismiss);
+      setDismissEmpties(keptEmpties);
+      refreshShownCheck(true);
+    }
   }
 
   function redo() {
@@ -482,6 +421,9 @@ export function Proofgrid() {
     setUnitSolved(false);
     setResultUnit(null);
     setCheckedBoard(null);
+    setUnitPickerOpen(true);
+    setDismissedErrors([]);
+    setDismissEmpties(false);
   }
 
   function pinResultUnit() {
@@ -531,7 +473,11 @@ export function Proofgrid() {
     }
     if (folded) future.current = [];
     setCanUndo(past.current.length > 0);
-    if (conflict) {
+    const clueClash = clueConflictMessage(now.givens);
+    if (clueClash) {
+      clearVerdict();
+      setSolveNote(clueClash);
+    } else if (conflict) {
       setVerdict(clash);
       setRevealed(true);
       setMarkSolved(false);
@@ -685,7 +631,7 @@ export function Proofgrid() {
     for (const el of refs.current) {
       if (el && el !== node) el.tabIndex = -1;
     }
-    node.tabIndex = 1;
+    node.tabIndex = 0;
     node.focus({ preventScroll: true });
   }
 
@@ -783,6 +729,7 @@ export function Proofgrid() {
     next[r][c] = value;
     live.current = { ...live.current, entries: next };
     setEntries(next);
+    clearVerdict();
   }
 
   function commitDigit(r: number, c: number, value: Digit) {
@@ -799,6 +746,7 @@ export function Proofgrid() {
       live.current = { ...now, givens: next.givens, entries: next.entries };
       setGivens(next.givens);
       setEntries(next.entries);
+      clearVerdict();
     }
     if (advance) move(r, c, 1);
     return next.changed;
@@ -813,11 +761,25 @@ export function Proofgrid() {
     live.current = { ...now, givens: next.givens, entries: next.entries };
     setGivens(next.givens);
     setEntries(next.entries);
+    clearVerdict();
     return true;
   }
 
-  function refreshShownCheck() {
-    if (!revealed) return;
+  function clearErrorLine(cells: Array<[number, number]>) {
+    if (cells.length === 0) return;
+    const now = live.current;
+    const targets = cells.filter(([r, c]) => now.givens[r][c] == null && now.entries[r][c] != null);
+    if (targets.length === 0) return;
+    remember();
+    const next = cloneGrid(now.entries);
+    for (const [r, c] of targets) next[r][c] = null;
+    live.current = { ...now, entries: next };
+    setEntries(next);
+    refreshShownCheck(true);
+  }
+
+  function refreshShownCheck(force = false) {
+    if (!force && !revealed) return;
     const now = live.current;
     if (now.placing === "clues") return;
     const next =
@@ -861,7 +823,7 @@ export function Proofgrid() {
     }
     focusAt(r, c);
     chooseUnit(r, c);
-    if (toggled) refreshShownCheck();
+    if (toggled) clearVerdict();
   }
 
   function onCellMouseDown(event: ReactMouseEvent<HTMLInputElement>, r: number, c: number) {
@@ -869,6 +831,28 @@ export function Proofgrid() {
     event.preventDefault();
     dropSelection();
     focusAt(r, c);
+  }
+
+  function onPuzzlePaste(event: ReactClipboardEvent<HTMLDivElement>) {
+    if (live.current.placing !== "clues") return;
+    const text = event.clipboardData.getData("text");
+    if (!text || text.trim().length <= 1) return;
+    event.preventDefault();
+    const compact = text.replace(/[\s\u00a0]+/g, "");
+    if (compact.length !== 81 || !/^[0-9.]+$/.test(compact)) {
+      const parsed = parsePuzzle(text);
+      setSolveNote(parsed.ok ? "Need 81 cells, found 0. Use 1–9, and 0 or . for empty." : parsed.error);
+      return;
+    }
+    if (!clueSession.current) clueSession.current = clueBaseline();
+    const digits = compact.split("").map((ch) => (ch === "0" || ch === "." ? null : (Number(ch) as Digit)));
+    const next = gridFromDigits(digits);
+    const nextEntries = cloneGrid(live.current.entries);
+    for (let r = 0; r < 9; r++) for (let c = 0; c < 9; c++) if (next[r][c] != null) nextEntries[r][c] = null;
+    live.current = { ...live.current, givens: next, entries: nextEntries };
+    setGivens(next);
+    setEntries(nextEntries);
+    setSolveNote(null);
   }
 
   function onGridMouseDown(event: ReactMouseEvent<HTMLDivElement>) {
@@ -885,6 +869,7 @@ export function Proofgrid() {
     remember({ applyGivens: true, restorePlacing: true });
     live.current = { ...now, givens: next.givens };
     setGivens(next.givens);
+    clearVerdict();
   }
 
   function mergedBoard(): Grid {
@@ -911,6 +896,10 @@ export function Proofgrid() {
     setMarkSolved(false);
     setUnitFocus(mode === "unit");
     setUnitSolved(mode === "unit" && next.kind === "correct");
+    if (mode === "unit") {
+      const lines = presentVerdict(mode, next, unitKind, unitIndex, givens, entries).errors;
+      setUnitPickerOpen(lines.length === 0);
+    }
     pinResultUnit();
     recordChecked(next);
   }
@@ -918,7 +907,8 @@ export function Proofgrid() {
   function recordChecked(next: Verdict) {
     const board = mergedBoard();
     if (board.every((row) => row.every((cell) => cell == null))) return;
-    const shown = presentVerdict(mode, next, unitKind, unitIndex, givens, entries).text;
+    const presented = presentVerdict(mode, next, unitKind, unitIndex, givens, entries);
+    const shown = checkHistoryTitle(presented.text, presented.errors);
     setHistory(
       rememberCheck(localStorage, {
         mode,
@@ -955,13 +945,13 @@ export function Proofgrid() {
     const board = mergedBoard();
     const empty = board.every((row) => row.every((cell) => cell == null));
     if (empty) {
-      setSolveNote("Nothing to solve. Add some numbers.");
+      setSolveNote("Nothing to solve");
       return true;
     }
     const hasClues = givens.some((row) => row.some((cell) => cell != null));
     const unfinished = board.some((row) => row.some((cell) => cell == null));
     if (!hasClues && unfinished) {
-      setSolveNote("No clues to solve from. Add clues, or finish the grid.");
+      setSolveNote("Add clues to solve");
       return true;
     }
     return false;
@@ -1005,7 +995,7 @@ export function Proofgrid() {
         live.current = { ...live.current, entries: result.entries };
         setEntries(result.entries);
       }
-      setSolveNote("More than one solution. Add more numbers.");
+      setSolveNote("More than one solution");
       return;
     }
     if (!sameGrid(entries, result.entries)) {
@@ -1032,7 +1022,15 @@ export function Proofgrid() {
     const cells = unitCells(unitKind, unitIndex);
     const targets = cells.filter(([r, c]) => givens[r][c] == null);
     if (targets.length === 0) {
-      setSolveNote(unitKind === "cell" ? "That cell is already a clue." : "Those cells are already clues.");
+      setSolveNote(
+        unitKind === "cell"
+          ? "Already a clue"
+          : unitKind === "row"
+            ? `Row ${unitIndex + 1} is all clues`
+            : unitKind === "col"
+              ? `Column ${unitIndex + 1} is all clues`
+              : `${houseName("box", unitIndex)} is all clues`,
+      );
       return;
     }
     const result = repairEntries(givens, entries, cells);
@@ -1076,6 +1074,7 @@ export function Proofgrid() {
     if (index === unitIndex) return;
     live.current = { ...live.current, unitIndex: index };
     setUnitIndex(index);
+    setUnitPickerOpen(true);
   }
 
   function focusSelection(kind: UnitKind = unitKind, index: number = unitIndex) {
@@ -1113,15 +1112,23 @@ export function Proofgrid() {
   const highlightKind = revealed && resultUnit ? resultUnit.kind : unitKind;
   const highlightIndex = revealed && resultUnit ? resultUnit.index : unitIndex;
   const presented = verdict ? presentVerdict(mode, verdict, highlightKind, highlightIndex, givens, entries) : null;
+  const errorLines = (revealed && presented ? presented.errors : []).filter((line) => {
+    if (dismissEmpties && line.clear === "dismiss") return false;
+    return !dismissedErrors.includes(`${line.text}:${line.cells.map(([r, c]) => r * 9 + c).join(",")}`);
+  });
+  const errorTint = new Set(highlightedByErrors(errorLines, givens, mode).map(([r, c]) => r * 9 + c));
+  const showErrorList = partialErrorListVisible(mode, revealed && verdict != null, errorLines.length);
   const copy = presented?.text ?? null;
-  const toast = solveNote === "Solved" ? "Solved" : copy ?? solveNote;
-  const tone = toast ? resultTone(toast) : null;
+  const rawToast = solveNote === "Solved" ? "Solved" : copy ?? null;
+  const solveToast = solveNote && solveNote !== "Solved" ? solveNote : null;
+  const toast = solveToast ?? visibleBanner(mode, rawToast);
+  const tone = toast ? (solveToast ? noteTone(solveToast) : resultTone(toast)) : null;
   const noClueCheck = mode === "progress" && verdict?.note === "Add clues to check";
   const solutionGaps = mode === "full" && verdict?.reason === "incomplete";
   const showWrong = revealed && verdict != null && verdict.kind !== "correct" && !noClueCheck;
   const showRight =
     revealed && verdict != null && (verdict.kind === "correct" || verdict.kind === "incorrect") && !noClueCheck && !solutionGaps;
-  const emptyBoard = mode === "progress" && toast === "All cells empty";
+  const emptyBoard = mode === "progress" && rawToast === "All cells empty";
 
   return (
     <form
@@ -1130,12 +1137,12 @@ export function Proofgrid() {
         event.preventDefault();
         onCheck();
       }}
-      className="flex h-dvh items-center justify-center overflow-hidden px-2 py-2 min-[840px]:h-auto min-[840px]:min-h-dvh min-[840px]:overflow-visible min-[840px]:px-5 min-[840px]:py-6"
+      className="flex h-dvh max-h-dvh items-center justify-center overflow-hidden px-2 py-2 min-[840px]:px-5 min-[840px]:py-4"
     >
-      <div className="relative flex h-full max-h-full w-full max-w-[28rem] flex-col overflow-hidden rounded-[28px] border-2 border-line bg-surface shadow-[7px_7px_0_#ff4d8d] min-[840px]:block min-[840px]:h-auto min-[840px]:w-fit min-[840px]:max-w-full">
+      <div className="nock-card relative flex h-full max-h-full w-full max-w-[28rem] flex-col overflow-hidden rounded-[28px] border-2 border-line bg-surface shadow-[7px_7px_0_#ff4d8d] min-[840px]:block min-[840px]:h-auto min-[840px]:max-h-full min-[840px]:w-fit min-[840px]:max-w-full min-[840px]:overflow-hidden">
         <div className="relative shrink-0">
         <header
-          className="relative hidden h-[4.75rem] shrink-0 overflow-hidden border-b-2 border-line bg-bg min-[840px]:block"
+          className="nock-head-tall relative hidden h-[4.75rem] shrink-0 overflow-hidden border-b-2 border-line bg-bg min-[840px]:block"
           onMouseDown={(event) => event.preventDefault()}
         >
           <MiniBoard className="top-[-20px] left-[-18px] rotate-[-12deg] opacity-35" />
@@ -1152,7 +1159,7 @@ export function Proofgrid() {
           </h1>
         </header>
         <header
-          className="relative h-11 overflow-hidden border-b-2 border-line bg-bg min-[840px]:hidden"
+          className="nock-head-short relative h-11 overflow-hidden border-b-2 border-line bg-bg min-[840px]:hidden"
           onMouseDown={(event) => event.preventDefault()}
         >
           <h1 className="relative z-10 flex h-full items-center justify-center px-12 font-display text-[26px] leading-none font-normal tracking-normal text-line select-none">
@@ -1171,10 +1178,10 @@ export function Proofgrid() {
           />
         </div>
 
-        <div className="flex min-h-0 w-full flex-1 flex-col min-[840px]:grid min-[840px]:flex-none min-[840px]:grid-cols-[20rem_auto]">
-          <div className="relative shrink-0 border-b-2 border-line min-[840px]:border-r-2 min-[840px]:border-b-0">
-            <div className="flex min-w-0 flex-col gap-2 p-2 [--section-gap:0.5rem] min-[840px]:absolute min-[840px]:inset-0 min-[840px]:gap-4 min-[840px]:overflow-hidden min-[840px]:p-5 min-[840px]:[--section-gap:1rem]">
-              <div className="flex min-w-0 flex-nowrap items-center justify-start gap-2">
+        <div className="nock-body flex min-h-0 w-full flex-1 flex-col min-[840px]:grid min-[840px]:flex-none min-[840px]:grid-cols-[20rem_auto]">
+          <div className="nock-controls relative min-h-0 shrink border-b-2 border-line min-[840px]:shrink-0 min-[840px]:border-r-2 min-[840px]:border-b-0">
+            <div className="nock-panel flex min-h-0 min-w-0 flex-col gap-2 overflow-hidden p-2 [--section-gap:0.5rem] min-[840px]:absolute min-[840px]:inset-0 min-[840px]:gap-4 min-[840px]:p-5 min-[840px]:[--section-gap:1rem]">
+              <div className="flex min-w-0 shrink-0 flex-nowrap items-center justify-start gap-2">
                 <button
                   type="button"
                   aria-pressed={placing === "clues"}
@@ -1203,14 +1210,14 @@ export function Proofgrid() {
                 </span>
               </div>
 
-              <div>
+              <div className="shrink-0">
                 <p className="mb-1 font-[Outfit,system-ui,sans-serif] text-[15px] font-semibold text-line min-[840px]:mb-2">Mode</p>
                 <div className={cn("grid grid-cols-3 gap-1.5", placing === "clues" && "opacity-40")}>
                   <Segment active={mode === "full"} disabled={placing === "clues"} onClick={() => changeMode("full")}>Solution</Segment>
                   <Segment active={mode === "progress"} disabled={placing === "clues"} onClick={() => changeMode("progress")}>Partial</Segment>
                   <Segment active={mode === "unit"} disabled={placing === "clues"} onClick={() => changeMode("unit")}>Unit</Segment>
                 </div>
-                <p key={mode} className="verdict-in mt-4 hidden text-[11px] leading-snug whitespace-nowrap text-muted min-[840px]:block sm:text-xs">
+                <p key={mode} className={cn("verdict-in mt-4 hidden text-[11px] leading-snug whitespace-nowrap text-muted sm:text-xs", !(mode === "unit" && !unitPickerOpen) && "min-[840px]:block")}>
                   {mode === "full"
                     ? "Check a finished grid, or solve it from the clues."
                     : mode === "progress"
@@ -1220,7 +1227,24 @@ export function Proofgrid() {
               </div>
 
               <Collapse show={mode === "unit"} gap="var(--section-gap)">
-                <fieldset className="m-0 flex min-h-0 flex-col gap-1.5 border-0 p-0">
+                {mode === "unit" && !unitPickerOpen ? (
+                  <button
+                    type="button"
+                    data-unit-picker="collapsed"
+                    aria-expanded={false}
+                    onClick={() => setUnitPickerOpen(true)}
+                    className="h-8 w-full rounded-full border border-line/40 bg-transparent px-3 text-left text-[13px] font-medium text-fg transition-colors duration-200 hover:border-line hover:bg-line/15 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-line"
+                  >
+                    {unitKind === "row"
+                      ? `Row ${unitIndex + 1}`
+                      : unitKind === "col"
+                        ? `Column ${unitIndex + 1}`
+                        : unitKind === "box"
+                          ? `Box ${unitIndex + 1}`
+                          : `R${Math.floor(unitIndex / 9) + 1}C${(unitIndex % 9) + 1}`}
+                  </button>
+                ) : (
+                <fieldset data-unit-picker="open" className="m-0 flex min-h-0 flex-col gap-1.5 border-0 p-0">
                   <legend className="mb-1 font-[Outfit,system-ui,sans-serif] text-[15px] font-semibold text-line">Unit</legend>
                   <div className={cn("grid grid-cols-4 gap-1.5", placing === "clues" && "opacity-40")}>
                     {(
@@ -1251,9 +1275,10 @@ export function Proofgrid() {
                     ))}
                   </div>
                 </fieldset>
+                )}
               </Collapse>
 
-              <div className={cn("flex flex-col gap-2 min-[840px]:gap-4", placing === "clues" && "opacity-40")}>
+              <div className={cn("flex shrink-0 flex-col gap-2 min-[840px]:gap-4", placing === "clues" && "opacity-40")}>
                 <div className="flex gap-2 min-[840px]:contents">
                   <button
                     type="submit"
@@ -1289,29 +1314,42 @@ export function Proofgrid() {
                   </Collapse>
                 </div>
               </div>
-              <div className="flex flex-wrap gap-2 pt-1">
+              <div className="flex shrink-0 flex-wrap gap-2 pt-1">
                 <TextButton onClick={undo} disabled={!canUndo}>Undo</TextButton>
                 <TextButton onClick={placing === "clues" ? clearClues : clearAnswers}>Clear</TextButton>
                 <TextButton onClick={clearAll}>Reset</TextButton>
               </div>
+              {showErrorList ? (
+                <ErrorList
+                  lines={errorLines.map((line) => {
+                    const targets = cellsToClear(line, givens, entries).filter(([r, c]) => mode !== "unit" || inUnit(unitKind, unitIndex, r, c));
+                    return { ...line, targets, label: clearLabel(targets) };
+                  })}
+                  onHover={setErrorHover}
+                  onClear={clearErrorLine}
+                  onDismiss={(key) => {
+                    setDismissEmpties(true);
+                    setDismissedErrors((current) => (current.includes(key) ? current : [...current, key]));
+                  }}
+                  tall={mode === "unit" && !unitPickerOpen}
+                />
+              ) : null}
             </div>
           </div>
 
-          <div className="nock-grid-slot relative flex min-h-0 flex-1 items-start justify-center p-2 min-[840px]:block min-[840px]:flex-none min-[840px]:self-start min-[840px]:px-6 min-[840px]:pt-6 min-[840px]:pb-14">
-            <div className="relative mx-auto w-[min(100cqw,calc(100cqh-3rem),420px)] max-w-full min-[840px]:w-[min(62vw,420px)]">
+          <div className="nock-grid-slot relative flex min-h-0 flex-1 items-center justify-center p-2 min-[840px]:block min-[840px]:flex-none min-[840px]:self-start min-[840px]:px-6 min-[840px]:pt-6 min-[840px]:pb-14">
+            <div className="nock-grid-frame relative mx-auto w-[min(100cqw,calc(100cqh-3rem),420px)] max-w-full min-[840px]:w-[min(62vw,420px)]">
             <div
               ref={gridRef}
               role="grid"
               aria-label="Sudoku grid"
               onMouseDown={onGridMouseDown}
-              className="nock-grid aspect-square w-full overflow-hidden rounded-none border-4 border-line bg-line select-none"
+              onPaste={onPuzzlePaste}
+              className="nock-grid nock-board aspect-square w-full overflow-hidden rounded-none border-4 border-line bg-line select-none"
             >
-              <div className="grid h-full grid-cols-3 gap-[4px] bg-line">
-                {Array.from({ length: 9 }, (_, box) => (
-                  <div key={box} className="grid grid-cols-3 gap-[2px] bg-line">
-                    {Array.from({ length: 9 }, (_, i) => {
-                      const r = Math.floor(box / 3) * 3 + Math.floor(i / 3);
-                      const c = (box % 3) * 3 + (i % 3);
+                {Array.from({ length: 9 }, (_, r) => (
+                  <div key={r} role="row" aria-rowindex={r + 1} className="nock-row" style={{ gridRow: cellTrack(r) }}>
+                    {Array.from({ length: 9 }, (_, c) => {
                       const clueLayer = placing === "clues";
                       const given = givens[r][c] != null;
                       const ghost = clueLayer && !given && entries[r][c] != null;
@@ -1328,20 +1366,18 @@ export function Proofgrid() {
                       const sameAsCheck = checkedBoard != null && checkedBoard[r][c] === shownValue;
                       const unsettled = Boolean(showWrong && verdict?.kind === "ambiguous" && mode === "unit" && inHighlight);
                       const wrong = Boolean(
-                        (showWrong && inCheckedUnit && (verdict?.wrong[r][c] || presented?.mark[r][c])) ||
-                          unsettled ||
-                          (emptyBoard && !filled),
+                        (showWrong && errorTint.has(r * 9 + c)) || unsettled || (emptyBoard && !filled),
                       );
                       const unitGreen = unitSolved && mode === "unit" && !clueLayer && inHighlight && sameAsCheck;
+                      const listed = errorHover.some(([hr, hc]) => hr === r && hc === c);
                       const solved = Boolean((markSolved && filled && sameAsCheck) || unitGreen);
                       return (
-                        <div key={`${r}-${c}`} className="relative aspect-square min-w-0 bg-bg">
+                        <div key={`${r}-${c}`} role="gridcell" aria-rowindex={r + 1} aria-colindex={c + 1} className="relative min-h-0 min-w-0 bg-bg" style={{ gridColumn: cellTrack(c) }}>
                         <input
                           ref={(node) => {
                             refs.current[r * 9 + c] = node;
                           }}
                           data-solved-unit={inFocusedUnit ? "" : undefined}
-                          role="gridcell"
                           aria-label={`Row ${r + 1}, column ${c + 1}${given && !clueLayer ? ", clue" : ""}`}
                           aria-invalid={wrong || undefined}
                           suppressHydrationWarning
@@ -1352,7 +1388,7 @@ export function Proofgrid() {
                           enterKeyHint="done"
                           maxLength={1}
                           readOnly={locked}
-                          tabIndex={r * 9 + c === focusIndex ? 1 : -1}
+                          tabIndex={r * 9 + c === focusIndex ? 0 : -1}
                           value={value ?? ""}
                           style={{ caretColor: "transparent" }}
                           onPointerDown={(event) => onCellPointerDown(event, r, c)}
@@ -1366,7 +1402,7 @@ export function Proofgrid() {
                               for (const el of refs.current) {
                                 if (el && el !== field) el.tabIndex = -1;
                               }
-                              field.tabIndex = 1;
+                              field.tabIndex = 0;
                             }
                             const end = field.value.length;
                             field.setSelectionRange(end, end);
@@ -1465,6 +1501,7 @@ export function Proofgrid() {
                             inputClass,
                             "absolute inset-0 h-full",
                             active && "z-10 focus:shadow-[inset_0_0_0_3px_#fff1d6]",
+                            listed && "z-10 outline outline-[3px] -outline-offset-[5px] outline-[#fff1d6]",
                             wrong && !unitGreen
                               ? "bg-primary-soft text-fg"
                               : unitGreen
@@ -1503,9 +1540,13 @@ export function Proofgrid() {
                     })}
                   </div>
                 ))}
-              </div>
             </div>
             <ResultBanner text={toast} tone={tone} />
+            {!toast && showErrorList ? (
+              <div className="sr-only" role="status" aria-live="polite">
+                {errorLines.map((line) => line.text).join(". ")}
+              </div>
+            ) : null}
           </div>
           </div>
         </div>
@@ -1534,13 +1575,13 @@ function ResultBanner({ text, tone }: { text: string | null; tone: "good" | "bad
       role="status"
       aria-live="polite"
       aria-atomic="true"
-      className="pointer-events-none absolute top-[calc(100%+0.375rem)] left-1/2 z-10 flex h-10 w-max max-w-[min(100vw-1.75rem,32rem)] -translate-x-1/2 justify-center"
+      className="pointer-events-none absolute top-[calc(100%+0.375rem)] left-1/2 z-10 flex min-h-10 w-max max-w-[min(100vw-1.75rem,32rem)] -translate-x-1/2 min-[840px]:max-w-[calc(100%+1rem)] justify-center"
     >
       {shown ? (
         <p
           key={shown.text}
           className={cn(
-            "pointer-events-auto flex h-10 max-w-full items-center justify-center overflow-hidden rounded-full border px-4 text-center text-[15px] font-semibold text-ellipsis whitespace-nowrap",
+            "pointer-events-auto flex min-h-10 max-w-full items-center justify-center overflow-hidden rounded-[20px] border px-4 py-1.5 text-center text-[15px] leading-tight font-semibold text-balance",
             phase === "in" ? "result-in" : "result-out",
             shown.tone === "bad" && "border-primary bg-primary-soft text-primary",
             shown.tone === "good" && "border-ok bg-ok-soft text-ok",
@@ -1579,6 +1620,86 @@ function Segment({ active, onClick, children, disabled = false }: { active: bool
     >
       {children}
     </button>
+  );
+}
+
+function ErrorList({
+  lines,
+  onHover,
+  onClear,
+  onDismiss,
+  tall = false,
+}: {
+  lines: Array<{ text: string; cells: Array<[number, number]>; clear: string; targets: Array<[number, number]>; label: string }>;
+  onHover: (cells: Array<[number, number]>) => void;
+  onClear: (cells: Array<[number, number]>) => void;
+  onDismiss: (key: string) => void;
+  tall?: boolean;
+}) {
+  const hoverArm = useRef<{ x: number; y: number } | null>(null);
+  const watch = (line: { cells: Array<[number, number]>; targets: Array<[number, number]> }) =>
+    line.targets.length > 0 ? line.targets : line.cells;
+  return (
+    <div
+      data-error-panel=""
+      onMouseMove={(event) => {
+        const arm = hoverArm.current;
+        if (arm && Math.hypot(event.clientX - arm.x, event.clientY - arm.y) > 4) hoverArm.current = null;
+      }}
+      onMouseLeave={() => {
+        hoverArm.current = null;
+        onHover([]);
+      }}
+      className={cn("nock-errors mt-1 overflow-y-auto overscroll-contain rounded-[20px] border border-line/30 bg-bg/55 px-1.5 py-1 min-[840px]:mt-0 min-[840px]:max-h-none min-[840px]:min-h-0 min-[840px]:flex-1", tall ? "min-h-[calc(5*1.625rem+0.5rem)] max-h-[calc(5*1.625rem+0.5rem)] min-[840px]:max-h-none" : "max-h-[calc(3*1.625rem+0.5rem)]")}
+    >
+      <ul aria-label="Errors">
+        {lines.map((line) => {
+          const row = (
+            <>
+              <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-bad" />
+              <span className="min-w-0 flex-1 truncate">{line.text}</span>
+            </>
+          );
+          const key = `${line.text}:${line.cells.map(([r, c]) => r * 9 + c).join(",")}`;
+          const actionable = line.targets.length > 0 || line.clear === "dismiss";
+          return (
+            <li key={key} className="h-[1.625rem]">
+              {actionable ? (
+                <button
+                  type="button"
+                  title={line.targets.length > 0 ? line.label : line.text}
+                  aria-label={line.targets.length > 0 ? `${line.text}. ${line.label}` : line.text}
+                  className="flex h-full w-full items-center gap-2 rounded-md px-1 text-left text-[13px] leading-none whitespace-nowrap text-fg hover:bg-line/15 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-line"
+                  onPointerDown={(event) => {
+                    if (event.pointerType === "mouse") event.preventDefault();
+                  }}
+                  onMouseEnter={() => {
+                    if (hoverArm.current) return;
+                    onHover(watch(line));
+                  }}
+                  onMouseLeave={() => onHover([])}
+                  onFocus={(event) => {
+                    if (event.currentTarget.matches(":focus-visible")) onHover(watch(line));
+                  }}
+                  onBlur={() => onHover([])}
+                  onClick={(event) => {
+                    if (event.detail > 0) hoverArm.current = { x: event.clientX, y: event.clientY };
+                    onHover([]);
+                    event.currentTarget.blur();
+                    if (line.clear === "dismiss") onDismiss(key);
+                    else onClear(line.targets);
+                  }}
+                >
+                  {row}
+                </button>
+              ) : (
+                <div className="flex h-full w-full items-center gap-2 px-1 text-[13px] leading-none whitespace-nowrap text-fg">{row}</div>
+              )}
+            </li>
+          );
+        })}
+      </ul>
+    </div>
   );
 }
 

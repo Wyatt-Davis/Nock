@@ -113,9 +113,31 @@ export function parsePuzzle(text: string): PuzzleParse {
     return { ok: false, error: "Only digits, 0, and . are allowed." };
   }
   const digits = compact.split("").map((ch) => (ch === "0" || ch === "." ? null : (Number(ch) as Digit)));
-  const clash = duplicateReport(gridFromDigits(digits));
-  if (clash) return { ok: false, error: `${clash.note}. Fix the conflicting clues before loading.` };
+  const clash = clueConflictMessage(gridFromDigits(digits));
+  if (clash) return { ok: false, error: clash };
   return { ok: true, digits };
+}
+
+/** First two cells of the first repeated clue, such as "Clues in R1C1 and R1C2 conflict". */
+export function clueConflictMessage(grid: Grid): string | null {
+  for (const kind of ["row", "col", "box"] as const) {
+    for (let index = 0; index < 9; index++) {
+      const seen = new Map<Digit, Array<[number, number]>>();
+      for (const [r, c] of unitCells(kind, index)) {
+        const value = grid[r][c];
+        if (value == null) continue;
+        const list = seen.get(value);
+        if (list) list.push([r, c]);
+        else seen.set(value, [[r, c]]);
+      }
+      for (const cells of seen.values()) {
+        if (cells.length < 2) continue;
+        const [a, b] = cells;
+        return `Clues in R${a[0] + 1}C${a[1] + 1} and R${b[0] + 1}C${b[1] + 1} conflict`;
+      }
+    }
+  }
+  return null;
 }
 
 export function formatPuzzle(grid: Grid): string {
@@ -887,4 +909,524 @@ export function checkProgress(givens: Grid, entries: Grid): Verdict {
     return { kind: "correct", reason: unfinished ? "incomplete" : null, wrong: blankMask(), open };
   }
   return { kind: "incorrect", reason: "mismatch", wrong, open };
+}
+
+const COUNT_WORDS = ["", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine"];
+
+/** "Column 7", "Row 4", or "Box 3". Boxes are 1–9, left to right, top to bottom. */
+export function houseName(kind: "row" | "col" | "box", index: number): string {
+  if (kind === "row") return `Row ${index + 1}`;
+  if (kind === "col") return `Column ${index + 1}`;
+  return `Box ${index + 1}`;
+}
+
+type ConflictDetail = {
+  kind: "row" | "col" | "box";
+  index: number;
+  digit: Digit;
+  cells: Array<[number, number]>;
+};
+
+function conflictDetails(grid: Grid, include: (r: number, c: number) => boolean = () => true): ConflictDetail[] {
+  const details: ConflictDetail[] = [];
+  const named = new Set<string>();
+  for (const kind of ["row", "col", "box"] as const) {
+    for (let index = 0; index < 9; index++) {
+      const buckets = new Map<Digit, Array<[number, number]>>();
+      for (const [r, c] of unitCells(kind, index)) {
+        const value = grid[r][c];
+        if (value == null) continue;
+        const list = buckets.get(value);
+        if (list) list.push([r, c]);
+        else buckets.set(value, [[r, c]]);
+      }
+      for (const [digit, cells] of [...buckets].sort((a, b) => a[0] - b[0])) {
+        if (cells.length < 2 || !cells.some(([r, c]) => include(r, c))) continue;
+        const key = `${digit}:${cells.map(([r, c]) => r * 9 + c).join(",")}`;
+        if (named.has(key)) continue;
+        named.add(key);
+        details.push({ kind, index, digit, cells });
+      }
+    }
+  }
+  return details;
+}
+
+/**
+ * One plain sentence per repeated digit, such as "Column 7 has two 7s."
+ * Only repeats that touch a cell `include` accepts are named. A box repeat
+ * whose cells are already named for a row or column is skipped.
+ */
+export function conflictLines(grid: Grid, include: (r: number, c: number) => boolean = () => true): string[] {
+  return conflictDetails(grid, include).map(
+    (detail) => `${houseName(detail.kind, detail.index)} has ${COUNT_WORDS[detail.cells.length]} ${detail.digit}s.`,
+  );
+}
+
+/** Joins conflict sentences, keeping at most two and folding the rest into "+N more." */
+export function conflictSummary(lines: string[]): string {
+  if (lines.length <= 2) return lines.join(" ");
+  return `${lines.slice(0, 2).join(" ")} +${lines.length - 2} more.`;
+}
+
+const SEVERAL_SOLUTIONS = "These clues allow more than one solution, so entries can't be checked yet.";
+const CLUES_NO_SOLUTION = "These clues have no solution.";
+const GRID_NO_SOLUTION = "This grid has no solution.";
+
+function everyCell(): Array<[number, number]> {
+  const cells: Array<[number, number]> = [];
+  for (let r = 0; r < 9; r++) for (let c = 0; c < 9; c++) cells.push([r, c]);
+  return cells;
+}
+
+function at(r: number, c: number): string {
+  return `row ${r + 1}, column ${c + 1}`;
+}
+
+function wrongEntryLine(cells: Array<[number, number]>, entries: Grid): string {
+  const digit = (r: number, c: number) => entries[r][c];
+  const [r, c] = cells[0];
+  if (cells.length === 1) return `The ${digit(r, c)} in ${at(r, c)} doesn't fit the solution.`;
+  const [r2, c2] = cells[1];
+  const pair = `The ${digit(r, c)} in ${at(r, c)} and the ${digit(r2, c2)} in ${at(r2, c2)} don't fit the solution.`;
+  return cells.length === 2 ? pair : `${pair} +${cells.length - 2} more.`;
+}
+
+function emptyLine(cells: Array<[number, number]>): string {
+  if (cells.length === 1) {
+    const [r, c] = cells[0];
+    return `Row ${r + 1}, column ${c + 1} is still empty.`;
+  }
+  if (cells.length === 2) {
+    const [a, b] = cells;
+    return `Row ${a[0] + 1}, column ${a[1] + 1} and row ${b[0] + 1}, column ${b[1] + 1} are still empty.`;
+  }
+  const rows = new Set(cells.map(([r]) => r));
+  if (rows.size === 1) return `Row ${cells[0][0] + 1} has ${cells.length} empty cells.`;
+  const cols = new Set(cells.map(([, c]) => c));
+  if (cols.size === 1) return `Column ${cells[0][1] + 1} has ${cells.length} empty cells.`;
+  const boxes = new Set(cells.map(([r, c]) => boxOf(r, c)));
+  if (boxes.size === 1) return `${houseName("box", [...boxes][0])} has ${cells.length} empty cells.`;
+  return `${cells.length} cells are still empty.`;
+}
+
+function emptyCellLine(r: number, c: number): string {
+  return `Row ${r + 1}, column ${c + 1} is still empty.`;
+}
+
+function openUnitLine(kind: UnitKind, index: number): string {
+  if (kind === "cell") {
+    const r = Math.floor(index / 9);
+    const c = index % 9;
+    return `R${r + 1}C${c + 1}: several solutions`;
+  }
+  if (kind === "box") return `${houseName("box", index)}: several solutions`;
+  if (kind === "row") return `Row ${index + 1}: several solutions`;
+  return `Column ${index + 1}: several solutions`;
+}
+
+/**
+ * One house per connected duplicate. The same cells are not listed again for a
+ * second house, and a digit repeated in a row and a column is one group.
+ * On Unit, the selected house wins when it contains the repeat.
+ */
+function oneConflictPerGroup(
+  grid: Grid,
+  include: (r: number, c: number) => boolean,
+  prefer: { kind: "row" | "col" | "box"; index: number } | null = null,
+): ConflictDetail[] {
+  const rank = { row: 0, col: 1, box: 2 };
+  const groups = listDuplicateGroups(grid)
+    .map((group) => ({
+      digit: group.digit,
+      cells: group.cells.slice().sort((a, b) => a[0] - b[0] || a[1] - b[1]),
+    }))
+    .filter((group) => group.cells.some(([r, c]) => include(r, c)))
+    .sort((a, b) => a.cells[0][0] - b.cells[0][0] || a.cells[0][1] - b.cells[0][1] || a.digit - b.digit);
+  const details: ConflictDetail[] = [];
+  for (const group of groups) {
+    const houses: ConflictDetail[] = [];
+    for (const kind of ["row", "col", "box"] as const) {
+      for (let index = 0; index < 9; index++) {
+        const house = new Set(unitCells(kind, index).map(([r, c]) => r * 9 + c));
+        const cells = group.cells.filter(([r, c]) => house.has(r * 9 + c));
+        if (cells.length >= 2) houses.push({ kind, index, digit: group.digit, cells });
+      }
+    }
+    if (houses.length === 0) continue;
+    const preferred = prefer ? houses.find((house) => house.kind === prefer.kind && house.index === prefer.index) : undefined;
+    const best =
+      preferred ??
+      houses.slice().sort((a, b) => b.cells.length - a.cells.length || rank[a.kind] - rank[b.kind] || a.index - b.index)[0];
+    details.push(best);
+  }
+  return details;
+}
+
+function interleave(groups: string[][]): string[] {
+  const out: string[] = [];
+  const index = groups.map(() => 0);
+  let added = true;
+  while (added) {
+    added = false;
+    for (let i = 0; i < groups.length; i++) {
+      if (index[i] < groups[i].length) {
+        out.push(groups[i][index[i]]);
+        index[i] += 1;
+        added = true;
+      }
+    }
+  }
+  return out;
+}
+
+type CheckFacts = {
+  early: string | null;
+  mark: boolean[][];
+  wrongs: Array<[number, number]>;
+  empties: Array<[number, number]>;
+  duplicateText: string[];
+  details: ConflictDetail[];
+};
+
+function checkFacts(
+  mode: "full" | "progress" | "unit",
+  verdict: Verdict,
+  unitKind: UnitKind,
+  unitIndex: number,
+  givens: Grid,
+  entries: Grid,
+): CheckFacts {
+  const mark = blankMask();
+  const done = (early: string | null, details: ConflictDetail[] = []): CheckFacts => ({
+    early,
+    mark,
+    wrongs: [],
+    empties: [],
+    duplicateText: details.map(
+      (detail) => `${houseName(detail.kind, detail.index)} has ${COUNT_WORDS[detail.cells.length]} ${detail.digit}s.`,
+    ),
+    details,
+  });
+  if (verdict.kind === "correct") {
+    if (mode === "unit") return done("Correct");
+    if (mode === "progress" && verdict.reason === "incomplete") return done("No mistakes");
+    let finished = true;
+    for (let r = 0; r < 9 && finished; r++) {
+      for (let c = 0; c < 9; c++) if (givens[r][c] == null && entries[r][c] == null) finished = false;
+    }
+    return done(finished ? "Correct Sudoku" : "Correct");
+  }
+  if (verdict.note === NO_UNIQUE_SOLUTION) {
+    return done(verdict.kind === "ambiguous" ? SEVERAL_SOLUTIONS : CLUES_NO_SOLUTION);
+  }
+  if (verdict.reason === "nosolution") {
+    return done(solutions(givens, 1).length === 0 ? CLUES_NO_SOLUTION : GRID_NO_SOLUTION);
+  }
+  if (verdict.kind === "ambiguous") return done(openUnitLine(unitKind, unitIndex));
+  if (verdict.kind === "contradiction") {
+    const details = oneConflictPerGroup(givens, (r, c) => verdict.wrong[r][c]);
+    const sentences = details.map(
+      (detail) => `${houseName(detail.kind, detail.index)} has ${COUNT_WORDS[detail.cells.length]} ${detail.digit}s.`,
+    );
+    return done(sentences.length > 0 ? conflictSummary(sentences) : CLUES_NO_SOLUTION, details);
+  }
+  if (verdict.note === "All cells empty") return done("All cells empty");
+  if (verdict.note === "Add clues to check") {
+    return done(nothingEntered(givens, entries) ? "All cells empty" : "There are no clues yet, so entries can't be checked.");
+  }
+
+  const scope = mode === "unit" ? unitCells(unitKind, unitIndex) : everyCell();
+  const inScope = (r: number, c: number) => scope.some(([sr, sc]) => sr === r && sc === c);
+  const merged = cloneGrid(givens);
+  for (let r = 0; r < 9; r++) for (let c = 0; c < 9; c++) if (merged[r][c] == null) merged[r][c] = entries[r][c];
+  const clueClash = conflictCells(givens);
+  const found = solutions(givens, 2);
+  const unique = found.length === 1 ? found[0] : null;
+  const wrongs: Array<[number, number]> = [];
+  const explained = new Set<string>();
+  const claim = (r: number, c: number) => {
+    if (explained.has(`${r}-${c}`)) return;
+    explained.add(`${r}-${c}`);
+    wrongs.push([r, c]);
+    mark[r][c] = true;
+  };
+  const editable = (r: number, c: number) => givens[r][c] == null && entries[r][c] != null;
+  const identified = (r: number, c: number) => {
+    if (unique) return entries[r][c] !== unique[r][c];
+    const trial = cloneGrid(givens);
+    trial[r][c] = entries[r][c]!;
+    // A repeat with many solutions is a house line, not "doesn't match".
+    if (anyMarked(conflictCells(trial))) return false;
+    return solutions(trial, 1).length === 0;
+  };
+  // Name a cell once when every solution disagrees with it. An unfinished
+  // Solution grid still leads with empty cells, and only names a filled digit
+  // when that digit repeats.
+  const dupCells = new Set<string>();
+  if (verdict.reason === "incomplete") {
+    for (const group of listDuplicateGroups(merged)) for (const [r, c] of group.cells) dupCells.add(`${r}-${c}`);
+  }
+  for (const [r, c] of scope) {
+    if (!editable(r, c)) continue;
+    if (verdict.reason === "incomplete" && !dupCells.has(`${r}-${c}`)) continue;
+    if (identified(r, c)) claim(r, c);
+  }
+
+  const reportDuplicates = verdict.reason === "duplicate" || verdict.reason === "incomplete" || verdict.reason === "mismatch";
+  const forGroups = cloneGrid(merged);
+  for (const key of explained) {
+    const [r, c] = key.split("-").map(Number);
+    forGroups[r][c] = null;
+  }
+  if (mode === "unit") {
+    for (let r = 0; r < 9; r++) {
+      for (let c = 0; c < 9; c++) {
+        if (givens[r][c] != null) continue;
+        if (!inScope(r, c) || (unique && entries[r][c] != null && entries[r][c] === unique[r][c])) forGroups[r][c] = null;
+      }
+    }
+  }
+  const prefer = mode === "unit" && unitKind !== "cell" ? { kind: unitKind, index: unitIndex } : null;
+  const details = reportDuplicates
+    ? oneConflictPerGroup(forGroups, (r, c) => inScope(r, c) && (givens[r][c] == null || clueClash[r][c]), prefer)
+    : [];
+  for (const detail of details) {
+    for (const [r, c] of detail.cells) {
+      if (givens[r][c] == null || clueClash[r][c] || mode === "unit") mark[r][c] = true;
+    }
+  }
+  const duplicateText = details.map(
+    (detail) => `${houseName(detail.kind, detail.index)} has ${COUNT_WORDS[detail.cells.length]} ${detail.digit}s.`,
+  );
+
+  const empties: Array<[number, number]> = [];
+  if (mode !== "progress" && verdict.reason === "incomplete") {
+    for (const [r, c] of scope) {
+      if (givens[r][c] == null && entries[r][c] == null) {
+        empties.push([r, c]);
+        mark[r][c] = true;
+      }
+    }
+  } else if (mode !== "progress") {
+    for (const [r, c] of scope) {
+      if (verdict.wrong[r][c] && givens[r][c] == null && entries[r][c] == null) empties.push([r, c]);
+    }
+  }
+
+  return { early: null, mark, wrongs, empties, duplicateText, details };
+}
+
+export type PartialError =
+  | { kind: "miss"; r: number; c: number; digit: Digit }
+  | { kind: "empty"; r: number; c: number }
+  | { kind: "repeat"; house: "row" | "col" | "box"; index: number; digit: Digit; count: number };
+
+export type PartialErrorLine = {
+  text: string;
+  cells: Array<[number, number]>;
+  /** entry/repeat clear cells. dismiss drops the line and leaves the grid alone. */
+  clear: "entry" | "repeat" | "dismiss" | "none";
+};
+
+/** One short list line, such as "R1C1: Doesn’t match the solution" or "Column 7: two 7s". */
+export function formatPartialError(error: PartialError): string {
+  if (error.kind === "miss") return `R${error.r + 1}C${error.c + 1}: Doesn’t match the solution`;
+  if (error.kind === "empty") return `R${error.r + 1}C${error.c + 1}: empty`;
+  const where = houseName(error.house, error.index);
+  return `${where}: ${COUNT_WORDS[error.count] ?? error.count} ${error.digit}s`;
+}
+
+function earlyListLine(text: string): string {
+  if (text === SEVERAL_SOLUTIONS) return "Clues have more than one solution";
+  if (text === CLUES_NO_SOLUTION) return "Provided clues have no solution";
+  if (text === GRID_NO_SOLUTION) return "Grid has no solution";
+  if (text === "There are no clues yet, so entries can't be checked.") return "Add clues to check";
+  if (text === "All cells empty") return "All cells empty";
+  return text;
+}
+
+function nothingEntered(givens: Grid, entries: Grid): boolean {
+  for (let r = 0; r < 9; r++) {
+    for (let c = 0; c < 9; c++) if (givens[r][c] != null || entries[r][c] != null) return false;
+  }
+  return true;
+}
+
+function collectPartialErrors(
+  facts: CheckFacts,
+  verdict: Verdict,
+  givens: Grid,
+  entries: Grid,
+  mode: "full" | "progress" | "unit",
+): PartialErrorLine[] {
+  if (nothingEntered(givens, entries)) return [{ text: "All cells empty", cells: [], clear: "none" }];
+  const lines: PartialErrorLine[] = [];
+  const listed = new Set<number>();
+  for (const detail of facts.details) {
+    lines.push({
+      text: formatPartialError({
+        kind: "repeat",
+        house: detail.kind,
+        index: detail.index,
+        digit: detail.digit,
+        count: detail.cells.length,
+      }),
+      cells: detail.cells,
+      clear: "repeat",
+    });
+    for (const [r, c] of detail.cells) listed.add(r * 9 + c);
+  }
+  for (const [r, c] of facts.wrongs) {
+    const digit = entries[r][c];
+    if (digit == null) continue;
+    lines.push({ text: formatPartialError({ kind: "miss", r, c, digit }), cells: [[r, c]], clear: "entry" });
+    listed.add(r * 9 + c);
+  }
+  const blanks = facts.empties.slice();
+  for (let r = 0; r < 9; r++) {
+    for (let c = 0; c < 9; c++) {
+      if (listed.has(r * 9 + c) || givens[r][c] != null || entries[r][c] != null || !verdict.wrong[r][c]) continue;
+      if (blanks.some(([br, bc]) => br === r && bc === c)) continue;
+      blanks.push([r, c]);
+    }
+  }
+  if ((mode === "full" || mode === "unit") && blanks.length > 1) {
+    lines.push({ text: "Empty cells", cells: blanks, clear: "dismiss" });
+  } else {
+    for (const [r, c] of blanks) {
+      lines.push({ text: formatPartialError({ kind: "empty", r, c }), cells: [[r, c]], clear: "dismiss" });
+    }
+  }
+  if (lines.length === 0 && facts.early) lines.push({ text: earlyListLine(facts.early), cells: [], clear: "none" });
+  return lines;
+}
+
+/**
+ * Cells that stay tinted for the lines still on screen. A dismissed line is
+ * omitted by the caller, so its cells lose the tint. A repeated clue stays
+ * untinted unless the clues clash with each other, or Unit needs the given
+ * to show where the repeat is.
+ */
+export function highlightedByErrors(
+  lines: PartialErrorLine[],
+  givens: Grid,
+  mode: "full" | "progress" | "unit",
+): Array<[number, number]> {
+  const cells: Array<[number, number]> = [];
+  const seen = new Set<string>();
+  for (const line of lines) {
+    const givensInLine = line.cells.filter(([r, c]) => givens[r][c] != null).length;
+    for (const [r, c] of line.cells) {
+      const key = `${r}-${c}`;
+      if (seen.has(key)) continue;
+      const given = givens[r][c] != null;
+      if (given && mode !== "unit" && givensInLine < 2) continue;
+      seen.add(key);
+      cells.push([r, c]);
+    }
+  }
+  return cells;
+}
+
+/** Drop a dismissed line. The grid stays; highlights follow the lines that remain. */
+export function dismissErrorLine(lines: PartialErrorLine[], index: number): PartialErrorLine[] {
+  const line = lines[index];
+  if (!line || line.clear !== "dismiss") return lines;
+  return lines.filter((_, i) => i !== index);
+}
+
+/**
+ * The box is visible only on Partial, after a check, and only when that check found lines.
+ * Passing checks, other modes, and a cleared result leave the area blank.
+ */
+export function partialErrorListVisible(_mode: "full" | "progress" | "unit", checked: boolean, lineCount: number): boolean {
+  return checked && lineCount > 0;
+}
+
+/**
+ * Cells a click on this line should empty. Clues are never included.
+ * A duplicate clears entries that miss the unique solution. With no unique solution,
+ * every non-clue entry in the line is cleared. An entry that matches the solution stays.
+ */
+export function cellsToClear(line: Pick<PartialErrorLine, "clear" | "cells">, givens: Grid, entries: Grid): Array<[number, number]> {
+  const editable = line.cells.filter(([r, c]) => givens[r][c] == null && entries[r][c] != null);
+  if (line.clear === "none" || line.clear === "dismiss" || editable.length === 0) return [];
+  if (line.clear === "entry") return editable;
+  const found = solutions(givens, 2);
+  if (found.length !== 1) return editable;
+  const solved = found[0];
+  return editable.filter(([r, c]) => entries[r][c] !== solved[r][c]);
+}
+
+/** "Clear R1C1", or a short list when one line clears several cells. */
+export function clearLabel(cells: Array<[number, number]>): string {
+  const names = cells.map(([r, c]) => `R${r + 1}C${c + 1}`);
+  if (names.length === 0) return "";
+  if (names.length === 1) return `Clear ${names[0]}`;
+  if (names.length === 2) return `Clear ${names[0]} and ${names[1]}`;
+  return `Clear ${names[0]}, ${names[1]}, and ${names.length - 2} more`;
+}
+
+/** History row. Success stays as the banner; problems use the short list lines. */
+export function checkHistoryTitle(text: string, errors: Array<{ text: string }>): string {
+  if (errors.length === 0) return text;
+  if (errors.length === 1) return errors[0].text;
+  if (errors.length === 2) return `${errors[0].text}. ${errors[1].text}`;
+  return `${errors[0].text}. ${errors[1].text}. +${errors.length - 2} more`;
+}
+
+/**
+ * Banner under the grid. Only success lines stay there. Every problem is the side list.
+ */
+export function visibleBanner(_mode: "full" | "progress" | "unit", text: string | null): string | null {
+  if (text === "Correct" || text === "Correct Sudoku" || text === "No mistakes" || text === "Solved") return text;
+  return null;
+}
+
+/**
+ * Lines for the error list on every tab. An empty array is a passing check.
+ */
+export function partialErrorLines(
+  mode: "full" | "progress" | "unit",
+  verdict: Verdict | null,
+  givens: Grid,
+  entries: Grid,
+  unitKind: UnitKind = "row",
+  unitIndex = 0,
+): PartialErrorLine[] {
+  if (!verdict || verdict.kind === "correct") return [];
+  return collectPartialErrors(checkFacts(mode, verdict, unitKind, unitIndex, givens, entries), verdict, givens, entries, mode);
+}
+
+/**
+ * The check banner, and the entered cells to outline.
+ * Success text is unchanged. Everything else names the digit and the cell.
+ * `errors` is the Partial list; it is empty in the other modes.
+ */
+export function presentVerdict(
+  mode: "full" | "progress" | "unit",
+  verdict: Verdict,
+  unitKind: UnitKind,
+  unitIndex: number,
+  givens: Grid,
+  entries: Grid,
+): { text: string; mark: boolean[][]; errors: PartialErrorLine[] } {
+  const facts = checkFacts(mode, verdict, unitKind, unitIndex, givens, entries);
+  const errors = verdict.kind !== "correct" ? collectPartialErrors(facts, verdict, givens, entries, mode) : [];
+  if (mode === "unit" && errors.length === 0 && (verdict.kind === "correct" || !facts.early)) {
+    return { text: "Correct", mark: blankMask(), errors: [] };
+  }
+  if (facts.early) return { text: facts.early, mark: facts.mark, errors };
+  const { mark, wrongs, empties, duplicateText } = facts;
+  if (duplicateText.length === 0 && wrongs.length > 0 && empties.length === 0) return { text: wrongEntryLine(wrongs, entries), mark, errors };
+  if (duplicateText.length === 0 && empties.length > 0 && wrongs.length === 0) return { text: emptyLine(empties), mark, errors };
+  const parts = interleave([
+    duplicateText,
+    wrongs.map(([r, c]) => `The ${entries[r][c]} in ${at(r, c)} doesn't fit the solution.`),
+    empties.map(([r, c]) => emptyCellLine(r, c)),
+  ]);
+  if (parts.length > 0) return { text: conflictSummary(parts), mark, errors };
+  if (verdict.note && verdict.note !== "Empty cells" && verdict.note !== "No solution") return { text: verdict.note, mark, errors };
+  return { text: CLUES_NO_SOLUTION, mark, errors };
 }
